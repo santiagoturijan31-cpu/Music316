@@ -1,15 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, FlatList, PanResponder, Pressable, ScrollView, StatusBar, TextInput, View } from 'react-native';
+import { Alert, Animated, FlatList, Keyboard, PanResponder, Pressable, ScrollView, StatusBar, TextInput, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { C, Cover, Glass, IconBtn, Sheet, T } from './src/ui';
-import { Song, artistIndex, data, loadData, photoUri, removeSong, songsOf, topArtists, uid, useData } from './src/store';
-import { importFiles, pickPhoto } from './src/library';
+import { Song, albumIndex, artistIndex, bumpArtistHit, data, loadData, removeSong, searchArtists, songsOf, topArtists, uid, useData, useUI } from './src/store';
+import { importFiles, maintainLibrary, pickPhoto } from './src/library';
+import { ensureArtistPhoto } from './src/artists';
 import * as E from './src/engine';
 import { H, PlayerLayer, TAB_H } from './src/Player';
 
-type View_ = { t: 'list'; id: string } | { t: 'artist'; name: string } | { t: 'all' } | null;
+type View_ = { t: 'list'; id: string } | { t: 'artist'; name: string } | { t: 'album'; key: string } | { t: 'all' } | null;
 
 /* ---------- fila de canción con gestos ---------- */
 /** Deslizador propio (sin librerías): derecha = onRight, izquierda = onLeft. */
@@ -240,23 +241,53 @@ function Detail({ view, back, openAdd, pickSong, editList }: { view: NonNullable
     else if (dy < -6) setBar(true); // deslizar un poco hacia arriba = aparece
     else if (dy > 6 && !focus && !q) setBar(false);
   };
+  const { playerOpen } = useUI();
+  // al entrar al reproductor se quita la búsqueda (texto, barra flotante y teclado)
+  useEffect(() => {
+    if (!playerOpen) return;
+    setQ('');
+    setBar(false);
+    Keyboard.dismiss();
+  }, [playerOpen]);
+  useEffect(() => { if (view.t === 'artist') ensureArtistPhoto(view.name); }, [view.t === 'artist' ? view.name : '']);
+
   const list = view.t === 'list' ? d.lists.find((l) => l.id === view.id) : undefined;
-  const title = view.t === 'list' ? list?.name ?? '' : view.t === 'artist' ? view.name : 'Todas las canciones';
+  const album = view.t === 'album' ? albumIndex(d).get(view.key) : undefined;
+  const title = view.t === 'list' ? list?.name ?? '' : view.t === 'artist' ? view.name : view.t === 'album' ? album?.name ?? '' : 'Todas las canciones';
+  // `all` = lista completa (sin buscar). `songs` = lo que se ve (con la búsqueda aplicada).
+  const all = useMemo<Song[]>(
+    () =>
+      view.t === 'list'
+        ? songsOf(d, list?.songs ?? [])
+        : view.t === 'artist'
+          ? artistIndex(d).get(view.name) ?? artistIndex(d, true).get(view.name) ?? [] // si lo encontraste buscando y solo sale como invitado, igual se ve
+          : view.t === 'album'
+            ? album?.songs ?? []
+            : [...d.songs].sort((a, b) => a.title.localeCompare(b.title)),
+    [d, view],
+  );
   const songs = useMemo(() => {
-    let s: Song[] =
-      view.t === 'list' ? songsOf(d, list?.songs ?? []) : view.t === 'artist' ? artistIndex(d).get(view.name) ?? [] : [...d.songs].sort((a, b) => a.title.localeCompare(b.title));
     const n = q.trim().toLowerCase();
-    if (n) s = s.filter((x) => (x.title + ' ' + x.artists.join(' ')).toLowerCase().includes(n));
-    return s;
-  }, [d, view, q]);
+    return n ? all.filter((x) => (x.title + ' ' + x.artists.join(' ')).toLowerCase().includes(n)) : all;
+  }, [all, q]);
   const ids = songs.map((s) => s.id);
+  const allIds = all.map((s) => s.id);
   const photo = view.t === 'list' ? list?.photo : view.t === 'artist' ? d.artistPhotos[view.name] : undefined;
   const bottom = ins.bottom + TAB_H + 100;
 
+  /** Tocar una canción: la cola es la lista COMPLETA (no solo los resultados de la búsqueda) y la búsqueda se limpia sola. */
+  const playFrom = (id: string) => {
+    E.playContext(allIds, Math.max(0, allIds.indexOf(id)));
+    setQ('');
+    setBar(false);
+    Keyboard.dismiss();
+  };
+
   const header = (
     <View style={{ alignItems: 'center', paddingBottom: 12 }}>
-      <Cover photo={photo} song={!photo && view.t !== 'all' ? songs[0] : undefined} size={170} radius={view.t === 'artist' ? 85 : 30} icon={view.t === 'artist' ? 'person' : 'albums'} />
-      <T style={{ fontSize: 26, fontWeight: '800', marginTop: 12 }}>{title}</T>
+      <Cover photo={photo} song={!photo && view.t !== 'all' ? all.find((s) => s.cover) ?? all[0] : undefined} size={170} radius={view.t === 'artist' ? 85 : 30} icon={view.t === 'artist' ? 'person' : 'albums'} />
+      <T style={{ fontSize: 26, fontWeight: '800', marginTop: 12, textAlign: 'center', paddingHorizontal: 16 }}>{title}</T>
+      {view.t === 'album' && !!album && <T style={{ color: C.dim, marginTop: 2 }}>{album.artist}</T>}
       <T style={{ color: C.dim, marginTop: 2 }}>{songs.length} canciones</T>
       <View style={{ flexDirection: 'row', gap: 12, marginTop: 14 }}>
         <IconBtn name="play" bg={C.red} onPress={() => E.playContext(ids, 0, false)} />
@@ -313,7 +344,7 @@ function Detail({ view, back, openAdd, pickSong, editList }: { view: NonNullable
           <SongRow
             song={item}
             onAddToList={pickSong}
-            onPress={() => E.playContext(ids, index)}
+            onPress={() => playFrom(item.id)}
             extra={
               view.t === 'list' ? (
                 <IconBtn name="remove-circle-outline" size={20} box={36} bg="transparent" onPress={() => data.set((s) => ({ lists: s.lists.map((x) => (x.id === view.id ? { ...x, songs: x.songs.filter((i) => i !== item.id) } : x)) }))} />
@@ -344,7 +375,8 @@ function Home({ open, onNew }: { open: (v: View_) => void; onNew: () => void }) 
           {mains.map((l) => (
             <Pressable key={l.id} onPress={() => open({ t: 'list', id: l.id })} style={({ pressed }) => ({ width: '47.5%', opacity: pressed ? 0.7 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] })}>
               <View style={{ aspectRatio: 1, borderRadius: 28, overflow: 'hidden' }}>
-                <Cover photo={l.photo} song={!l.photo ? songsOf(d, l.songs)[0] : undefined} size={W * 1.3} radius={28} icon="albums" />
+                {/* fill: la imagen se ajusta al cuadro (centrada y recortada), ya no se queda corrida hacia una esquina */}
+                <Cover fill photo={l.photo} song={!l.photo ? songsOf(d, l.songs).find((s) => s.cover) ?? songsOf(d, l.songs)[0] : undefined} size={W * 0.6} radius={28} icon="albums" />
               </View>
               <T n={1} style={{ fontWeight: '700', marginTop: 8, fontSize: 16 }}>{l.name}</T>
               <T style={{ color: C.dim, fontSize: 12 }}>{l.songs.length} canciones</T>
@@ -361,14 +393,59 @@ function Home({ open, onNew }: { open: (v: View_) => void; onNew: () => void }) 
 function Library({ open, onNew }: { open: (v: View_) => void; onNew: () => void }) {
   const d = useData();
   const ins = useSafeAreaInsets();
+  const { playerOpen } = useUI();
+  const [aq, setAq] = useState(''); // buscador de artistas
+  useEffect(() => {
+    if (!playerOpen) return;
+    setAq('');
+    Keyboard.dismiss();
+  }, [playerOpen]);
   const seconds = d.lists.filter((l) => !l.main);
-  const artists = topArtists(d, 12);
+  const artists = topArtists(d, 12); // solo por lo que escuchas, pones en playlists o buscas (nada aleatorio)
+  const albums = [...albumIndex(d).values()]
+    .sort((a, b) => b.songs.length - a.songs.length || a.name.localeCompare(b.name))
+    .slice(0, 30);
+  const found = aq.trim() ? searchArtists(d, aq) : [];
+  const searching = !!aq.trim();
+  // fotos de artista automáticas (solo las que se ven en pantalla)
+  const photoKey = (searching ? found.slice(0, 12) : artists).map((a) => a.name).join('|');
+  useEffect(() => {
+    (searching ? found.slice(0, 12) : artists).forEach((a) => ensureArtistPhoto(a.name));
+  }, [photoKey]);
+  const openArtist = (name: string, fromSearch: boolean) => {
+    if (fromSearch) bumpArtistHit(name); // buscarlo y abrirlo lo sube en "más escuchados"
+    setAq('');
+    Keyboard.dismiss();
+    open({ t: 'artist', name });
+  };
   return (
     <View style={{ flex: 1 }}>
       <View style={{ paddingTop: ins.top + 8, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
         <T style={{ fontSize: 32, fontWeight: '800' }}>Biblioteca</T>
         <IconBtn name="add" size={26} bg={C.red} onPress={onNew} />
       </View>
+      <View style={{ paddingHorizontal: 16, marginTop: 10 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#16161a', borderRadius: 16, paddingHorizontal: 12 }}>
+          <Ionicons name="search" size={18} color={C.dim} />
+          <TextInput value={aq} onChangeText={setAq} placeholder="Buscar artistas" placeholderTextColor={C.dim} autoCorrect={false} autoCapitalize="none" style={{ flex: 1, color: '#fff', paddingVertical: 11, paddingHorizontal: 8 }} />
+          {!!aq && <Ionicons name="close-circle" size={18} color={C.dim} onPress={() => setAq('')} />}
+        </View>
+      </View>
+      {searching ? (
+        <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ paddingVertical: 12, paddingBottom: ins.bottom + TAB_H + 120 }}>
+          {found.map((a) => (
+            <Pressable key={a.name} onPress={() => openArtist(a.name, true)} style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 20, paddingVertical: 8 }}>
+              <Cover photo={d.artistPhotos[a.name]} song={!d.artistPhotos[a.name] ? a.songs.find((s) => s.cover) ?? a.songs[0] : undefined} size={54} icon="person" />
+              <View style={{ flex: 1 }}>
+                <T n={1} style={{ fontWeight: '700', fontSize: 16 }}>{a.name}</T>
+                <T style={{ color: C.dim, fontSize: 12 }}>{a.songs.length} {a.songs.length === 1 ? 'canción' : 'canciones'}</T>
+              </View>
+              <Ionicons name="chevron-forward" size={20} color={C.dim} />
+            </Pressable>
+          ))}
+          {!found.length && <T style={{ color: C.dim, textAlign: 'center', padding: 30 }}>No hay artistas con ese nombre en tu música</T>}
+        </ScrollView>
+      ) : (
       <ScrollView contentContainerStyle={{ paddingVertical: 16, paddingBottom: ins.bottom + TAB_H + 120 }}>
         <Pressable onPress={() => open({ t: 'all' })} style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 20, paddingVertical: 8 }}>
           <View style={{ width: 54, height: 54, borderRadius: 27, backgroundColor: C.red, alignItems: 'center', justifyContent: 'center' }}>
@@ -392,16 +469,31 @@ function Library({ open, onNew }: { open: (v: View_) => void; onNew: () => void 
           ))}
         </ScrollView>
 
-        {!!artists.length && <T style={{ fontSize: 20, fontWeight: '700', paddingHorizontal: 20, marginTop: 24, marginBottom: 8 }}>Artistas más escuchados</T>}
+        <T style={{ fontSize: 20, fontWeight: '700', paddingHorizontal: 20, marginTop: 24, marginBottom: 8 }}>Artistas más escuchados</T>
+        {!artists.length && (
+          <T style={{ color: C.dim, paddingHorizontal: 20, fontSize: 13 }}>Aquí aparecen los artistas que escuchas, que agregas a tus playlists o que buscas arriba</T>
+        )}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 12, rowGap: 16 }}>
           {artists.map((a) => (
-            <Pressable key={a.name} onPress={() => open({ t: 'artist', name: a.name })} style={{ width: '33.33%', alignItems: 'center' }}>
-              <Cover photo={d.artistPhotos[a.name]} song={!d.artistPhotos[a.name] ? a.songs[0] : undefined} size={92} icon="person" />
+            <Pressable key={a.name} onPress={() => openArtist(a.name, false)} style={{ width: '33.33%', alignItems: 'center' }}>
+              <Cover photo={d.artistPhotos[a.name]} song={!d.artistPhotos[a.name] ? a.songs.find((s) => s.cover) ?? a.songs[0] : undefined} size={92} icon="person" />
               <T n={1} style={{ marginTop: 6, fontSize: 13, fontWeight: '600', maxWidth: 100 }}>{a.name}</T>
             </Pressable>
           ))}
         </View>
+
+        {!!albums.length && <T style={{ fontSize: 20, fontWeight: '700', paddingHorizontal: 20, marginTop: 26, marginBottom: 8 }}>Álbumes</T>}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 14 }}>
+          {albums.map((a) => (
+            <Pressable key={a.key} onPress={() => open({ t: 'album', key: a.key })} style={{ width: 120 }}>
+              <Cover song={a.songs.find((s) => s.cover) ?? a.songs[0]} size={120} radius={16} icon="disc" />
+              <T n={1} style={{ marginTop: 6, fontWeight: '600', fontSize: 13 }}>{a.name}</T>
+              <T n={1} style={{ color: C.dim, fontSize: 12 }}>{a.artist}</T>
+            </Pressable>
+          ))}
+        </ScrollView>
       </ScrollView>
+      )}
     </View>
   );
 }
@@ -419,7 +511,11 @@ function Root() {
   const y = useRef(new Animated.Value(H)).current;
 
   useEffect(() => {
-    loadData().then(() => { setReady(true); E.initEngine(); });
+    loadData().then(() => {
+      setReady(true);
+      E.initEngine();
+      maintainLibrary().catch(() => {}); // completa álbumes y junta duplicados ya guardados
+    });
   }, []);
   if (!ready) return <View style={{ flex: 1, backgroundColor: C.bg }} />;
 

@@ -45,11 +45,13 @@ export function IconBtn({ name, onPress, size = 22, color = C.text, bg, box = 44
   );
 }
 
-export function Cover({ song, photo, size, radius, icon = 'musical-note' }: { song?: Song; photo?: string; size: number; radius?: number; icon?: keyof typeof Ionicons.glyphMap }) {
+/** `fill`: la imagen llena el cuadro donde está (centrada y recortada), sin depender de `size`. */
+export function Cover({ song, photo, size, radius, icon = 'musical-note', fill }: { song?: Song; photo?: string; size: number; radius?: number; icon?: keyof typeof Ionicons.glyphMap; fill?: boolean }) {
   const uri = song ? coverUri(song) : photoUri(photo);
+  const box = fill ? { width: '100%' as const, height: '100%' as const } : { width: size, height: size };
   return (
-    <View style={{ width: size, height: size, borderRadius: radius ?? size / 2, backgroundColor: '#24242b', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
-      {uri ? <Image source={{ uri }} style={{ width: size, height: size }} /> : <Ionicons name={icon} size={size * 0.4} color="#5c5c66" />}
+    <View style={{ ...box, borderRadius: radius ?? size / 2, backgroundColor: '#24242b', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+      {uri ? <Image source={{ uri }} resizeMode="cover" style={{ width: '100%', height: '100%' }} /> : <Ionicons name={icon} size={size * 0.4} color="#5c5c66" />}
     </View>
   );
 }

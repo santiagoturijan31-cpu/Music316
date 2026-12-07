@@ -43,7 +43,7 @@ function decodeText(bytes: Uint8Array, enc: number): string {
 
 const clean = (s: string) => s.replace(/\0/g, '').trim();
 
-export type Tags = { title?: string; artist?: string; picture?: Uint8Array };
+export type Tags = { title?: string; artist?: string; album?: string; picture?: Uint8Array };
 
 /** Lee ID3v2 (mp3). Para otros formatos devuelve vacío y se usa el nombre del archivo. */
 export async function readTags(uri: string): Promise<Tags> {
@@ -69,6 +69,7 @@ export async function readTags(uri: string): Promise<Tags> {
       const body = buf.subarray(p + hdr, p + hdr + fsz);
       if (id === 'TIT2' || id === 'TT2') tags.title = clean(decodeText(body.subarray(1), body[0]));
       else if (id === 'TPE1' || id === 'TP1') tags.artist = clean(decodeText(body.subarray(1), body[0]));
+      else if (id === 'TALB' || id === 'TAL') tags.album = clean(decodeText(body.subarray(1), body[0]));
       else if ((id === 'APIC' || id === 'PIC') && !tags.picture) {
         const enc = body[0];
         let q = 1;

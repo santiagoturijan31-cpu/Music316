@@ -1,5 +1,6 @@
 import { createAudioPlayer, setAudioModeAsync, AudioPlayer } from 'expo-audio';
 import { data, player, songUri, coverUri, Song } from './store';
+import { mcMetadata, mcState, mcStop, mediaControlOn, startMediaControl, whenMediaControlReady } from './mediacontrol';
 
 /**
  * Motor de audio con DOS reproductores (A/B) para mezcla tipo DJ (crossfade).
@@ -16,6 +17,8 @@ let fadeTimer: ReturnType<typeof setInterval> | null = null;
 let advancing = false;
 let loadedId: string | null = null; // canción cargada en `active`
 let loadingUntil = 0; // mientras carga, la UI ya muestra "reproduciendo"
+let token = 0; // sube con cada canción nueva: sirve para ignorar reintentos de una canción anterior
+let wantPlay = false; // el usuario quiere que suene (se apaga solo con una pausa pedida o al terminar la lista)
 const history: string[] = [];
 
 type Next = { id: string; kind: 'queue' | 'ctx' | 'same'; i?: number };
@@ -40,12 +43,65 @@ export function initEngine() {
         shouldPlayInBackground: true,
         interruptionMode: 'doNotMix',
       }).catch(() => {});
+      // Controles de la pantalla de bloqueo / Centro de control / audífonos (siguiente, anterior, pausa, progreso).
+      // No se espera: se activa en segundo plano para no retrasar la primera canción.
+      startMediaControl({
+        play: remotePlay,
+        pause: remotePause,
+        next: () => { next(); },
+        prev: () => { prev(); },
+        seek: (sec) => seek(sec),
+      });
     })();
   }
   return initP;
 }
 
-function setLock(p: AudioPlayer, s: Song) {
+/** Play pedido desde fuera de la app (pantalla de bloqueo, audífonos). */
+async function remotePlay() {
+  await initEngine();
+  const s = byId(data.get().cur);
+  if (!s) return;
+  if (loadedId !== s.id) return playNow(s);
+  wantPlay = true;
+  active.play();
+}
+
+function remotePause() {
+  wantPlay = false;
+  loadingUntil = 0;
+  try { active.pause(); } catch {}
+  player.set({ playing: false });
+}
+
+// Última información enviada al sistema (para mandar solo cuando algo cambia, no 4 veces por segundo)
+let mcMetaKey = '';
+let mcStateKey = '';
+
+function syncMc(s: Song | undefined, pos: number, dur: number, playing: boolean) {
+  if (!mediaControlOn()) return;
+  if (!s) {
+    if (mcStateKey !== 'none') { mcStateKey = 'none'; mcMetaKey = ''; mcStop(); }
+    return;
+  }
+  const known = dur > 0 && isFinite(dur);
+  const mk = s.id + '|' + (known ? 1 : 0); // se reenvían los datos cuando cambia la canción o cuando por fin se conoce la duración
+  let force = false;
+  if (mk !== mcMetaKey) {
+    mcMetaKey = mk;
+    mcMetadata({ title: s.title, artist: s.artists.join(', '), album: s.album, artwork: coverUri(s), duration: known ? dur : undefined });
+    force = true;
+  }
+  const sk = s.id + '|' + (playing ? 1 : 0);
+  if (force || sk !== mcStateKey) {
+    mcStateKey = sk;
+    mcState(playing, pos);
+  }
+}
+
+async function setLock(p: AudioPlayer, s: Song) {
+  await whenMediaControlReady();
+  if (mediaControlOn()) { mcMetaKey = ''; mcStateKey = ''; return; } // con el módulo nuevo, lo manda `tick` (no se usa expo-audio a la vez)
   try {
     p.setActiveForLockScreen(true, { title: s.title, artist: s.artists.join(', '), artworkUrl: coverUri(s) }, {
       showNextTrack: true,
@@ -57,10 +113,12 @@ function setLock(p: AudioPlayer, s: Song) {
 function tick() {
   if (!active) return;
   const d = data.get();
-  if (!d.cur && active.playing) active.pause(); // se eliminó la canción que sonaba
+  if (!d.cur && active.playing) { wantPlay = false; active.pause(); } // se eliminó la canción que sonaba
   const pos = active.currentTime || 0;
   const dur = active.duration || 0;
-  player.set({ playing: active.playing || fading || Date.now() < loadingUntil, pos, dur, loaded: !!d.cur });
+  const playingNow = active.playing || fading || Date.now() < loadingUntil;
+  player.set({ playing: playingNow, pos, dur, loaded: !!d.cur });
+  syncMc(byId(d.cur), pos, dur, playingNow);
   const cf = d.crossfade;
   if (!fading && active.playing && cf > 0 && dur > 0 && dur - pos <= cf + 0.2 && hasNext(true)) {
     startCrossfade(Math.max(1, Math.min(cf, dur - pos)));
@@ -121,6 +179,8 @@ function stopFade() {
 async function playNow(s: Song) {
   await initEngine();
   if (fading) stopFade();
+  const tok = ++token;
+  wantPlay = true;
   loadedId = s.id;
   loadingUntil = Date.now() + 3000;
   player.set({ playing: true, pos: 0, dur: 0, loaded: true });
@@ -128,7 +188,15 @@ async function playNow(s: Song) {
   active.replace({ uri: songUri(s) });
   active.volume = 1;
   active.play();
-  setTimeout(() => setLock(active, s), 250); // pantalla de bloqueo, sin frenar el arranque
+  // Si cambias de canción muchas veces seguidas, a veces el play llega antes de que el archivo cargue y se queda en pausa.
+  // Se vuelve a pedir play unas veces, solo si sigue siendo esta canción y el usuario no pausó.
+  for (const ms of [350, 900, 1800, 3200]) {
+    setTimeout(() => {
+      if (tok !== token || !wantPlay || fading) return;
+      try { if (!active.playing) active.play(); } catch {}
+    }, ms);
+  }
+  setTimeout(() => { if (tok === token) setLock(active, s); }, 250); // pantalla de bloqueo, sin frenar el arranque
   countPlay(s.id);
 }
 
@@ -137,6 +205,7 @@ async function go(n: Next) {
   if (!s) return;
   await initEngine();
   if (n.kind === 'same') {
+    wantPlay = true;
     active.seekTo(0);
     active.play();
     countPlay(s.id);
@@ -175,19 +244,21 @@ export function enqueue(id: string) {
 }
 
 async function advance(auto: boolean) {
-  if (advancing) return;
-  advancing = true;
-  try {
-    await initEngine();
-    const n = pickNext(auto);
-    if (!n) {
-      active.pause();
-      active.seekTo(0);
-      loadingUntil = 0;
-    } else await go(n);
-  } finally {
-    setTimeout(() => (advancing = false), 300);
+  // Solo el avance automático (fin de canción) se protege contra doble disparo.
+  // El "siguiente" que pulsas tú nunca se descarta, aunque lo pulses muchas veces seguidas.
+  if (auto) {
+    if (advancing) return;
+    advancing = true;
+    setTimeout(() => (advancing = false), 1500);
   }
+  await initEngine();
+  const n = pickNext(auto);
+  if (!n) {
+    wantPlay = false;
+    active.pause();
+    active.seekTo(0);
+    loadingUntil = 0;
+  } else await go(n);
 }
 
 export const next = () => advance(false);
@@ -210,15 +281,20 @@ export async function toggle() {
   if (!s) return;
   if (loadedId !== s.id) return playNow(s); // p. ej. al abrir la app: la canción aún no está cargada
   if (active.playing || Date.now() < loadingUntil) {
+    wantPlay = false;
     loadingUntil = 0;
     active.pause();
     player.set({ playing: false });
   } else {
+    wantPlay = true;
     active.play();
   }
 }
 
-export const seek = (sec: number) => active?.seekTo(sec);
+export const seek = (sec: number) => {
+  active?.seekTo(sec);
+  if (mediaControlOn()) mcState(player.get().playing, sec); // la pantalla de bloqueo salta al mismo punto
+};
 
 /** Crossfade con curva de potencia constante (coseno/seno). */
 async function startCrossfade(secs: number) {
@@ -244,7 +320,7 @@ async function startCrossfade(secs: number) {
       if (fadeTimer) clearInterval(fadeTimer);
       fadeTimer = null;
       outgoing.pause();
-      try { outgoing.clearLockScreenControls(); } catch {}
+      if (!mediaControlOn()) { try { outgoing.clearLockScreenControls(); } catch {} }
       active = incoming;
       idle = outgoing;
       fading = false;

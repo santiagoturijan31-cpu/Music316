@@ -18,6 +18,19 @@
 - **Mixer**: crossfade (0-12 s) con curva de potencia constante y botón "mezclar ahora".
 - Reproductor: barra mini + panel; Liquid Glass en iOS 26+; segundo plano y pantalla de bloqueo.
 
+## Novedades
+- **Artistas más escuchados**: salen por lo que escuchas, por canciones que pones en playlists de Biblioteca y por artistas que buscas y abres (pesos en `src/store.ts`). Nada aleatorio. Biblioteca tiene buscador de artistas.
+- **Foto de artista automática** (Deezer, necesita internet; nunca pisa una foto que elegiste tú) y sección **Álbumes** armada con la etiqueta de álbum del mp3.
+- **Duplicados**: al importar se comparan título limpio + artista y tamaño del archivo; al abrir la app se juntan los duplicados que ya tenías.
+- **Reproductor**: el color de la portada (desenfocada) es el fondo; botón de **letras sincronizadas** (karaoke, LRCLIB). Tocar una línea salta a ese momento.
+- **Búsqueda**: tocar una canción buscada sigue con la lista completa y limpia la búsqueda; abrir el reproductor también la quita.
+- La barra mini desaparece tras 2 min en pausa con el reproductor cerrado (`MINI_HIDE_MS` en `src/Player.tsx`).
+
+## Pantalla de bloqueo (módulo nativo)
+- Usa `expo-media-control` (fijado en 2.1.0) para que siguiente / anterior / pausa / barra de progreso de la pantalla de bloqueo, el Centro de control y los audífonos controlen la app. Lo configura el plugin de `app.json`; solo funciona en el build nativo (workflow de GitHub), no en Expo Go.
+- En Expo Go el módulo no existe y la app usa automáticamente el método anterior (sin botones de siguiente/anterior funcionales).
+- Nunca se usa `setActiveForLockScreen` de expo-audio a la vez que este módulo.
+
 ## Límites de Expo Go
 - La app solo corre mientras `npx expo start` esté activo en tu Mac (no es una app instalada y independiente).
 - No hay ecualizador real (expo-audio no lo expone). El mixer es crossfade.

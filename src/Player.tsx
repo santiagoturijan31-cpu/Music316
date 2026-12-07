@@ -1,15 +1,107 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Animated, Dimensions, PanResponder, Pressable, ScrollView, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Dimensions, Image, PanResponder, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { C, Cover, Glass, IconBtn, Sheet, T } from './ui';
-import { Song, songsOf, useData, usePlayer } from './store';
+import { Song, coverUri, songsOf, ui, useData, usePlayer, useUI } from './store';
+import { useLyrics } from './lyrics';
 import * as E from './engine';
 
 export const H = Dimensions.get('window').height;
 const W = Dimensions.get('window').width;
 export const MINI_H = 64;
 export const TAB_H = 62;
+/** Si la música lleva este tiempo en pausa y el reproductor está cerrado, la barra mini desaparece. */
+const MINI_HIDE_MS = 2 * 60 * 1000;
+
+/** Fondo del reproductor: la portada muy desenfocada, así el color del álbum se vuelve el fondo (con transición al cambiar de canción). */
+function AmbientBG({ uri }: { uri?: string }) {
+  const [layers, setLayers] = useState<{ prev?: string; cur?: string }>({ cur: uri });
+  const a = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    setLayers((l) => (l.cur === uri ? l : { prev: l.cur, cur: uri }));
+    a.setValue(0);
+    Animated.timing(a, { toValue: 1, duration: 650, useNativeDriver: true }).start();
+  }, [uri]);
+  const img = { position: 'absolute' as const, left: -W * 0.4, top: -H * 0.1, width: W * 1.8, height: H * 1.2 };
+  return (
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, { overflow: 'hidden' }]}>
+      {!!layers.prev && <Image source={{ uri: layers.prev }} blurRadius={60} resizeMode="cover" style={img} />}
+      {!!layers.cur && (
+        <Animated.Image source={{ uri: layers.cur }} blurRadius={60} resizeMode="cover" style={[img, { opacity: a }]} />
+      )}
+      <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.34)' }]} />
+      <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: H * 0.45, backgroundColor: 'rgba(0,0,0,0.22)' }} />
+    </View>
+  );
+}
+
+/** Letras sincronizadas (karaoke): la línea que suena se resalta y la lista se desplaza sola. Tocar una línea salta a ese momento. */
+function LyricsView({ song, pos, dur, height }: { song: Song; pos: number; dur: number; height: number }) {
+  const L = useLyrics(song, dur);
+  const ref = useRef<ScrollView>(null);
+  const ys = useRef<number[]>([]);
+  const touched = useRef(0); // última vez que el usuario movió la lista a mano
+  const lines = L.id === song.id ? L.lyrics?.synced ?? null : null;
+
+  let idx = -1;
+  if (lines) {
+    const t = pos + 0.3;
+    let lo = 0, hi = lines.length - 1;
+    while (lo <= hi) {
+      const m = (lo + hi) >> 1;
+      if (lines[m].t <= t) { idx = m; lo = m + 1; } else hi = m - 1;
+    }
+  }
+  useEffect(() => { ys.current = []; }, [song.id]);
+  useEffect(() => {
+    if (idx < 0 || Date.now() - touched.current < 3500) return;
+    const y = ys.current[idx];
+    if (y != null) ref.current?.scrollTo({ y: Math.max(0, y - height * 0.3), animated: true });
+  }, [idx]);
+
+  const msg = (t: string) => (
+    <View style={{ height, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20 }}>
+      <T style={{ color: 'rgba(255,255,255,0.7)', textAlign: 'center', fontSize: 16 }}>{t}</T>
+    </View>
+  );
+  if (L.id !== song.id || L.status === 'loading') return msg('Buscando letra…');
+  if (L.status === 'none' || !L.lyrics) return msg('No encontré letra para esta canción (la primera vez necesita internet)');
+
+  if (!lines) {
+    return (
+      <ScrollView style={{ height }} showsVerticalScrollIndicator={false}>
+        <T style={{ fontSize: 19, fontWeight: '600', lineHeight: 28, paddingVertical: 12, color: 'rgba(255,255,255,0.9)' }}>{L.lyrics.plain}</T>
+      </ScrollView>
+    );
+  }
+  return (
+    <ScrollView
+      ref={ref}
+      style={{ height }}
+      showsVerticalScrollIndicator={false}
+      onScrollBeginDrag={() => { touched.current = Date.now(); }}
+      onMomentumScrollEnd={() => { touched.current = Date.now(); }}
+      contentContainerStyle={{ paddingVertical: height * 0.35 }}
+    >
+      {lines.map((l, i) => (
+        <Pressable key={i} onPress={() => E.seek(l.t)} onLayout={(e) => { ys.current[i] = e.nativeEvent.layout.y; }}>
+          <T
+            style={{
+              fontSize: 26,
+              fontWeight: '800',
+              lineHeight: 34,
+              paddingVertical: 7,
+              color: i === idx ? '#fff' : 'rgba(255,255,255,0.38)',
+            }}
+          >
+            {l.text}
+          </T>
+        </Pressable>
+      ))}
+    </ScrollView>
+  );
+}
 
 const fmt = (s: number) => {
   if (!isFinite(s) || s < 0) s = 0;
@@ -176,9 +268,19 @@ export function PlayerLayer({ y, onAdd }: { y: Animated.Value; onAdd: (s: Song) 
   const open = useRef(false);
   const [q, setQ] = useState(false);
   const [mx, setMx] = useState(false);
+  const [lyr, setLyr] = useState(false);
+  const [away, setAway] = useState(false); // pausa larga con el reproductor cerrado: se oculta la barra mini
+  const { playerOpen } = useUI();
+
+  useEffect(() => {
+    if (p.playing || playerOpen) { setAway(false); return; }
+    const t = setTimeout(() => setAway(true), MINI_HIDE_MS);
+    return () => clearTimeout(t);
+  }, [p.playing, playerOpen]);
 
   const go = (to: number, v = 0) => {
     open.current = to === 0;
+    ui.set({ playerOpen: to === 0 }); // la pantalla de abajo (buscadores, etc.) se entera de que el reproductor se abrió
     Animated.spring(y, { toValue: to, velocity: v, stiffness: 320, damping: 30, mass: 1, useNativeDriver: true }).start();
   };
 
@@ -211,10 +313,10 @@ export function PlayerLayer({ y, onAdd }: { y: Animated.Value; onAdd: (s: Song) 
 
   return (
     <>
-      {/* mini barra */}
+      {/* mini barra (desaparece tras una pausa larga con el reproductor cerrado) */}
       <Animated.View
         {...miniPan.panHandlers}
-        style={{ position: 'absolute', left: 10, right: 10, bottom: miniBottom, opacity: miniOpacity }}
+        style={{ position: 'absolute', left: 10, right: 10, bottom: miniBottom, opacity: miniOpacity, display: away && !play ? 'none' : 'flex' }}
         pointerEvents="box-none"
       >
         <Pressable onPress={() => go(0)}>
@@ -237,13 +339,14 @@ export function PlayerLayer({ y, onAdd }: { y: Animated.Value; onAdd: (s: Song) 
         style={{ position: 'absolute', left: 0, right: 0, top: 0, height: H, transform: [{ translateY: y }] }}
       >
         <View style={{ flex: 1, backgroundColor: '#0a0a0d', paddingTop: ins.top + 6, paddingHorizontal: 28, paddingBottom: ins.bottom + 16 }}>
+          <AmbientBG uri={coverUri(song)} />
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
             <IconBtn name="chevron-down" onPress={() => go(H)} />
             <View style={{ width: 40, height: 5, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.25)' }} />
             <IconBtn name="options" onPress={() => setMx(true)} />
           </View>
-          <View style={{ alignItems: 'center', marginTop: 24 }}>
-            <Cover song={song} size={cs} radius={36} />
+          <View style={{ alignItems: 'center', marginTop: 24, height: cs }}>
+            {lyr ? <LyricsView song={song} pos={p.pos} dur={p.dur} height={cs} /> : <Cover song={song} size={cs} radius={36} />}
           </View>
           <View style={{ marginTop: 28 }}>
             <T n={1} style={{ fontSize: 24, fontWeight: '800' }}>{song.title}</T>
@@ -261,6 +364,7 @@ export function PlayerLayer({ y, onAdd }: { y: Animated.Value; onAdd: (s: Song) 
           </View>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 22 }}>
             <IconBtn name="swap-horizontal" onPress={() => E.mixNow()} active={d.crossfade > 0} />
+            <IconBtn name="chatbubble-ellipses" active={lyr} onPress={() => setLyr(!lyr)} />
             <IconBtn name="add" onPress={() => onAdd(song)} />
             <IconBtn name="list" onPress={() => setQ(true)} />
           </View>
