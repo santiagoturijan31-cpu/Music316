@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, FlatList, Keyboard, PanResponder, Pressable, ScrollView, StatusBar, TextInput, View } from 'react-native';
+import { Alert, Animated, Dimensions, FlatList, Keyboard, LayoutAnimation, PanResponder, Pressable, ScrollView, StatusBar, TextInput, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { C, Cover, Glass, IconBtn, Sheet, T } from './src/ui';
-import { Song, albumIndex, artistIndex, bumpArtistHit, data, loadData, removeSong, searchArtists, songsOf, topArtists, uid, useData, useUI } from './src/store';
+import { Song, albumIndex, artistIndex, bumpArtistHit, data, loadData, removeSong, searchAlbums, searchArtists, songsOf, topArtists, uid, useData, useUI } from './src/store';
 import { importFiles, maintainLibrary, pickPhoto } from './src/library';
 import { ensureArtistPhoto } from './src/artists';
 import * as E from './src/engine';
@@ -224,7 +224,7 @@ function AddSongs({ listId, onClose }: { listId: string | null; onClose: () => v
 }
 
 /* ---------- detalle (playlist / artista / todas) ---------- */
-function Detail({ view, back, openAdd, pickSong, editList }: { view: NonNullable<View_>; back: () => void; openAdd: (id: string) => void; pickSong: (s: Song) => void; editList: (id: string) => void }) {
+function Detail({ view, back, open, openAdd, pickSong, editList }: { view: NonNullable<View_>; back: () => void; open: (v: View_) => void; openAdd: (id: string) => void; pickSong: (s: Song) => void; editList: (id: string) => void }) {
   const d = useData();
   const ins = useSafeAreaInsets();
   const [q, setQ] = useState('');
@@ -270,6 +270,13 @@ function Detail({ view, back, openAdd, pickSong, editList }: { view: NonNullable
     const n = q.trim().toLowerCase();
     return n ? all.filter((x) => (x.title + ' ' + x.artists.join(' ')).toLowerCase().includes(n)) : all;
   }, [all, q]);
+  // álbumes del artista (aparecen debajo de su perfil)
+  const artistAlbums = useMemo(
+    () => view.t === 'artist'
+      ? [...albumIndex(d).values()].filter((a) => a.songs.some((s) => s.artists.includes(view.name))).sort((a, b) => b.songs.length - a.songs.length || a.name.localeCompare(b.name))
+      : [],
+    [d, view],
+  );
   const ids = songs.map((s) => s.id);
   const allIds = all.map((s) => s.id);
   const photo = view.t === 'list' ? list?.photo : view.t === 'artist' ? d.artistPhotos[view.name] : undefined;
@@ -298,6 +305,21 @@ function Detail({ view, back, openAdd, pickSong, editList }: { view: NonNullable
           <IconBtn name="camera-outline" onPress={async () => { const p = await pickPhoto(); if (p) data.set((s) => ({ artistPhotos: { ...s.artistPhotos, [view.name]: p } })); }} />
         )}
       </View>
+      {view.t === 'artist' && !!artistAlbums.length && (
+        <View style={{ width: '100%', marginTop: 22 }}>
+          <T style={{ fontSize: 20, fontWeight: '700', paddingHorizontal: 20, marginBottom: 8 }}>Álbumes</T>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 14 }}>
+            {artistAlbums.map((a) => (
+              <Pressable key={a.key} onPress={() => open({ t: 'album', key: a.key })} style={{ width: 120 }}>
+                <Cover song={a.songs.find((s) => s.cover) ?? a.songs[0]} size={120} radius={16} icon="disc" />
+                <T n={1} style={{ marginTop: 6, fontWeight: '600', fontSize: 13 }}>{a.name}</T>
+                <T style={{ color: C.dim, fontSize: 12 }}>{a.songs.length} {a.songs.length === 1 ? 'canción' : 'canciones'}</T>
+              </Pressable>
+            ))}
+          </ScrollView>
+          <T style={{ fontSize: 20, fontWeight: '700', paddingHorizontal: 20, marginTop: 22 }}>Canciones</T>
+        </View>
+      )}
       <View style={{ width: '100%', paddingHorizontal: 16, marginTop: 14 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#16161a', borderRadius: 14, paddingHorizontal: 12 }}>
           <Ionicons name="search" size={18} color={C.dim} />
@@ -359,29 +381,182 @@ function Detail({ view, back, openAdd, pickSong, editList }: { view: NonNullable
 }
 
 /* ---------- Inicio ---------- */
+const PADH = 16;
+const GAPH = 14;
+const TW = (Dimensions.get('window').width - PADH * 2 - GAPH) / 2; // ancho de cada playlist (2 por fila)
+const TH = TW + 48; // + nombre y número de canciones
+const slot = (i: number) => ({ x: (i % 2) * (TW + GAPH), y: Math.floor(i / 2) * (TH + GAPH) });
+
+/** Playlist principal. Tocar = abrir. Mantener presionada = agarrarla y arrastrarla a otro lugar. */
+function MainTile({ l, d, x, y, dragging, dx, dy, onOpen, onStart, onMove, onEnd }: {
+  l: { id: string; name: string; photo?: string; songs: string[] }; d: any; x: number; y: number; dragging: boolean; dx: number; dy: number;
+  onOpen: () => void; onStart: () => void; onMove: (dx: number, dy: number, moveY: number) => void; onEnd: (dx: number, dy: number) => void;
+}) {
+  const cb = useRef({ onOpen, onStart, onMove, onEnd });
+  cb.current = { onOpen, onStart, onMove, onEnd };
+  const st = useRef<{ timer: any; active: boolean; moved: boolean }>({ timer: null, active: false, moved: false });
+  const pan = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        // antes de agarrarla se puede deslizar la pantalla normal; ya agarrada, nadie se la quita
+        onPanResponderTerminationRequest: () => !st.current.active,
+        onPanResponderGrant: () => {
+          st.current.moved = false;
+          st.current.active = false;
+          st.current.timer = setTimeout(() => { st.current.active = true; cb.current.onStart(); }, 380);
+        },
+        onPanResponderMove: (_, g) => {
+          if (st.current.active) cb.current.onMove(g.dx, g.dy, g.moveY);
+          else if (Math.abs(g.dx) > 8 || Math.abs(g.dy) > 8) { st.current.moved = true; clearTimeout(st.current.timer); }
+        },
+        onPanResponderRelease: (_, g) => {
+          clearTimeout(st.current.timer);
+          if (st.current.active) { st.current.active = false; cb.current.onEnd(g.dx, g.dy); }
+          else if (!st.current.moved) cb.current.onOpen();
+        },
+        onPanResponderTerminate: (_, g) => {
+          clearTimeout(st.current.timer);
+          if (st.current.active) { st.current.active = false; cb.current.onEnd(g.dx, g.dy); }
+        },
+      }),
+    [],
+  );
+  const first = songsOf(d, l.songs);
+  return (
+    <View
+      {...pan.panHandlers}
+      style={{
+        position: 'absolute', left: x, top: y, width: TW, height: TH,
+        zIndex: dragging ? 10 : 0,
+        opacity: dragging ? 0.92 : 1,
+        transform: [{ translateX: dragging ? dx : 0 }, { translateY: dragging ? dy : 0 }, { scale: dragging ? 1.05 : 1 }],
+      }}
+    >
+      <View style={{ width: TW, height: TW, borderRadius: 28, overflow: 'hidden' }}>
+        {/* fill: la imagen se ajusta al cuadro (centrada y recortada) */}
+        <Cover fill photo={l.photo} song={!l.photo ? first.find((s) => s.cover) ?? first[0] : undefined} size={TW * 0.6} radius={28} icon="albums" />
+      </View>
+      <T n={1} style={{ fontWeight: '700', marginTop: 8, fontSize: 16 }}>{l.name}</T>
+      <T style={{ color: C.dim, fontSize: 12 }}>{l.songs.length} canciones</T>
+    </View>
+  );
+}
+
+function reorderMains(from: number, to: number) {
+  data.set((s) => {
+    const m = s.lists.filter((l) => l.main);
+    const [it] = m.splice(from, 1);
+    m.splice(to, 0, it);
+    let k = 0;
+    return { lists: s.lists.map((l) => (l.main ? m[k++] : l)) };
+  });
+}
+
 function Home({ open, onNew }: { open: (v: View_) => void; onNew: () => void }) {
   const d = useData();
   const ins = useSafeAreaInsets();
   const mains = d.lists.filter((l) => l.main);
-  const W = 170;
+  const rows = Math.ceil(mains.length / 2);
+
+  const [drag, setDragState] = useState<{ from: number; dx: number; dy: number } | null>(null);
+  const dragRef = useRef<typeof drag>(null);
+  const setDrag = (v: typeof drag) => { dragRef.current = v; setDragState(v); };
+  const raw = useRef({ dx: 0, dy: 0, moveY: 0 });
+  const prevT = useRef(-1);
+  const scroll = useRef<ScrollView>(null);
+  const sY = useRef(0); // scroll actual
+  const sY0 = useRef(0); // scroll al agarrar
+  const viewH = useRef(0);
+  const contH = useRef(0);
+
+  const target = (from: number, dx: number, dy: number) => {
+    const p = slot(from);
+    const cx = p.x + TW / 2 + dx;
+    const cy = p.y + TH / 2 + dy;
+    const col = cx < TW + GAPH / 2 ? 0 : 1;
+    const row = Math.max(0, Math.min(rows - 1, Math.floor(cy / (TH + GAPH))));
+    return Math.max(0, Math.min(mains.length - 1, row * 2 + col));
+  };
+  // el dedo + lo que se ha desplazado la pantalla desde que la agarraste
+  const refresh = () => {
+    const x = dragRef.current;
+    if (!x) return;
+    const dy = raw.current.dy + (sY.current - sY0.current);
+    const t = target(x.from, raw.current.dx, dy);
+    if (t !== prevT.current) { prevT.current = t; LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); }
+    setDrag({ from: x.from, dx: raw.current.dx, dy });
+  };
+  const dragging = !!drag;
+  // al arrastrar cerca del borde de arriba o de abajo, la pantalla se desplaza sola
+  useEffect(() => {
+    if (!dragging) return;
+    const top = ins.top + 110;
+    const bottom = H - ins.bottom - TAB_H - 70;
+    const id = setInterval(() => {
+      const my = raw.current.moveY;
+      let v = 0;
+      if (my > 0 && my < top) v = -Math.min(14, (top - my) / 6 + 3);
+      else if (my > bottom) v = Math.min(14, (my - bottom) / 6 + 3);
+      if (!v) return;
+      const max = Math.max(0, contH.current - viewH.current);
+      const ny = Math.max(0, Math.min(max, sY.current + v));
+      if (ny === sY.current) return;
+      scroll.current?.scrollTo({ y: ny, animated: false });
+      sY.current = ny;
+      refresh();
+    }, 16);
+    return () => clearInterval(id);
+  }, [dragging]);
+
   return (
     <View style={{ flex: 1 }}>
       <View style={{ paddingTop: ins.top + 8, paddingHorizontal: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
         <T style={{ fontSize: 32, fontWeight: '800' }}>Inicio</T>
         <IconBtn name="add" size={26} bg={C.red} onPress={onNew} />
       </View>
-      <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: ins.bottom + TAB_H + 120 }}>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14 }}>
-          {mains.map((l) => (
-            <Pressable key={l.id} onPress={() => open({ t: 'list', id: l.id })} style={({ pressed }) => ({ width: '47.5%', opacity: pressed ? 0.7 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] })}>
-              <View style={{ aspectRatio: 1, borderRadius: 28, overflow: 'hidden' }}>
-                {/* fill: la imagen se ajusta al cuadro (centrada y recortada), ya no se queda corrida hacia una esquina */}
-                <Cover fill photo={l.photo} song={!l.photo ? songsOf(d, l.songs).find((s) => s.cover) ?? songsOf(d, l.songs)[0] : undefined} size={W * 0.6} radius={28} icon="albums" />
-              </View>
-              <T n={1} style={{ fontWeight: '700', marginTop: 8, fontSize: 16 }}>{l.name}</T>
-              <T style={{ color: C.dim, fontSize: 12 }}>{l.songs.length} canciones</T>
-            </Pressable>
-          ))}
+      <ScrollView
+        ref={scroll}
+        scrollEnabled={!drag}
+        scrollEventThrottle={16}
+        onScroll={(e) => { sY.current = e.nativeEvent.contentOffset.y; }}
+        onLayout={(e) => { viewH.current = e.nativeEvent.layout.height; }}
+        onContentSizeChange={(_, h) => { contH.current = h; }}
+        contentContainerStyle={{ padding: PADH, paddingBottom: ins.bottom + TAB_H + 120 }}
+      >
+        <View style={{ height: rows ? rows * (TH + GAPH) - GAPH : 0 }}>
+          {mains.map((l, i) => {
+            let ni = i;
+            if (drag && i !== drag.from) {
+              const t = target(drag.from, drag.dx, drag.dy);
+              if (drag.from < i && i <= t) ni = i - 1;
+              else if (t <= i && i < drag.from) ni = i + 1;
+            }
+            const p = slot(drag && i === drag.from ? i : ni);
+            return (
+              <MainTile
+                key={l.id}
+                l={l}
+                d={d}
+                x={p.x}
+                y={p.y}
+                dragging={drag?.from === i}
+                dx={drag?.dx ?? 0}
+                dy={drag?.dy ?? 0}
+                onOpen={() => open({ t: 'list', id: l.id })}
+                onStart={() => { raw.current = { dx: 0, dy: 0, moveY: 0 }; sY0.current = sY.current; prevT.current = i; setDrag({ from: i, dx: 0, dy: 0 }); }}
+                onMove={(dx, dy, moveY) => { raw.current = { dx, dy, moveY }; refresh(); }}
+                onEnd={(dx, dy) => {
+                  const x = dragRef.current;
+                  setDrag(null);
+                  if (!x) return;
+                  const t = target(x.from, dx, dy + (sY.current - sY0.current));
+                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                  if (t !== x.from) reorderMains(x.from, t);
+                }}
+              />
+            );
+          })}
         </View>
         {!mains.length && <T style={{ color: C.dim, textAlign: 'center', marginTop: 60 }}>Toca + para crear tu primera playlist</T>}
       </ScrollView>
@@ -406,6 +581,7 @@ function Library({ open, onNew }: { open: (v: View_) => void; onNew: () => void 
     .sort((a, b) => b.songs.length - a.songs.length || a.name.localeCompare(b.name))
     .slice(0, 30);
   const found = aq.trim() ? searchArtists(d, aq) : [];
+  const foundAlbums = aq.trim() ? searchAlbums(d, aq) : [];
   const searching = !!aq.trim();
   // fotos de artista automáticas (solo las que se ven en pantalla)
   const photoKey = (searching ? found.slice(0, 12) : artists).map((a) => a.name).join('|');
@@ -427,12 +603,13 @@ function Library({ open, onNew }: { open: (v: View_) => void; onNew: () => void 
       <View style={{ paddingHorizontal: 16, marginTop: 10 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#16161a', borderRadius: 16, paddingHorizontal: 12 }}>
           <Ionicons name="search" size={18} color={C.dim} />
-          <TextInput value={aq} onChangeText={setAq} placeholder="Buscar artistas" placeholderTextColor={C.dim} autoCorrect={false} autoCapitalize="none" style={{ flex: 1, color: '#fff', paddingVertical: 11, paddingHorizontal: 8 }} />
+          <TextInput value={aq} onChangeText={setAq} placeholder="Buscar artistas o álbumes" placeholderTextColor={C.dim} autoCorrect={false} autoCapitalize="none" style={{ flex: 1, color: '#fff', paddingVertical: 11, paddingHorizontal: 8 }} />
           {!!aq && <Ionicons name="close-circle" size={18} color={C.dim} onPress={() => setAq('')} />}
         </View>
       </View>
       {searching ? (
         <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={{ paddingVertical: 12, paddingBottom: ins.bottom + TAB_H + 120 }}>
+          {!!found.length && <T style={{ fontSize: 18, fontWeight: '700', paddingHorizontal: 20, marginBottom: 4 }}>Artistas</T>}
           {found.map((a) => (
             <Pressable key={a.name} onPress={() => openArtist(a.name, true)} style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 20, paddingVertical: 8 }}>
               <Cover photo={d.artistPhotos[a.name]} song={!d.artistPhotos[a.name] ? a.songs.find((s) => s.cover) ?? a.songs[0] : undefined} size={54} icon="person" />
@@ -443,7 +620,18 @@ function Library({ open, onNew }: { open: (v: View_) => void; onNew: () => void 
               <Ionicons name="chevron-forward" size={20} color={C.dim} />
             </Pressable>
           ))}
-          {!found.length && <T style={{ color: C.dim, textAlign: 'center', padding: 30 }}>No hay artistas con ese nombre en tu música</T>}
+          {!!foundAlbums.length && <T style={{ fontSize: 18, fontWeight: '700', paddingHorizontal: 20, marginTop: found.length ? 16 : 0, marginBottom: 4 }}>Álbumes</T>}
+          {foundAlbums.map((a) => (
+            <Pressable key={a.key} onPress={() => { setAq(''); Keyboard.dismiss(); open({ t: 'album', key: a.key }); }} style={{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 20, paddingVertical: 8 }}>
+              <Cover song={a.songs.find((s) => s.cover) ?? a.songs[0]} size={54} radius={12} icon="disc" />
+              <View style={{ flex: 1 }}>
+                <T n={1} style={{ fontWeight: '700', fontSize: 16 }}>{a.name}</T>
+                <T n={1} style={{ color: C.dim, fontSize: 12 }}>{a.artist} · {a.songs.length} {a.songs.length === 1 ? 'canción' : 'canciones'}</T>
+              </View>
+              <Ionicons name="chevron-forward" size={20} color={C.dim} />
+            </Pressable>
+          ))}
+          {!found.length && !foundAlbums.length && <T style={{ color: C.dim, textAlign: 'center', padding: 30 }}>No hay artistas ni álbumes con ese nombre en tu música</T>}
         </ScrollView>
       ) : (
       <ScrollView contentContainerStyle={{ paddingVertical: 16, paddingBottom: ins.bottom + TAB_H + 120 }}>
@@ -503,7 +691,10 @@ function Root() {
   const ins = useSafeAreaInsets();
   const [ready, setReady] = useState(false);
   const [tab, setTab] = useState<'home' | 'lib'>('home');
-  const [view, setView] = useState<View_>(null);
+  // cada pestaña recuerda en qué pantalla estabas (playlist, artista, álbum…) aunque cambies de pestaña
+  const [stacks, setStacks] = useState<Record<'home' | 'lib', NonNullable<View_>[]>>({ home: [], lib: [] });
+  const push = (k: 'home' | 'lib') => (v: View_) => setStacks((s) => (v ? { ...s, [k]: [...s[k], v] } : { ...s, [k]: [] }));
+  const pop = (k: 'home' | 'lib') => () => setStacks((s) => ({ ...s, [k]: s[k].slice(0, -1) }));
   const [pick, setPick] = useState<Song | null>(null);
   const [edit, setEdit] = useState<string | undefined>();
   const [creating, setCreating] = useState<'main' | 'sec' | undefined>();
@@ -526,13 +717,21 @@ function Root() {
     <View style={{ flex: 1, backgroundColor: C.bg }}>
       <StatusBar barStyle="light-content" />
       <View style={{ flex: 1 }}>
-        {view ? (
-          <Detail view={view} back={() => setView(null)} openAdd={setAddTo} pickSong={setPick} editList={setEdit} />
-        ) : tab === 'home' ? (
-          <Home open={setView} onNew={() => setCreating('main')} />
-        ) : (
-          <Library open={setView} onNew={() => setCreating('sec')} />
-        )}
+        {(['home', 'lib'] as const).map((k) => {
+          const stack = stacks[k];
+          const top = stack[stack.length - 1];
+          return (
+            <View key={k} style={{ flex: 1, display: tab === k ? 'flex' : 'none' }}>
+              {top ? (
+                <Detail key={stack.length} view={top} back={pop(k)} open={push(k)} openAdd={setAddTo} pickSong={setPick} editList={setEdit} />
+              ) : k === 'home' ? (
+                <Home open={push(k)} onNew={() => setCreating('main')} />
+              ) : (
+                <Library open={push(k)} onNew={() => setCreating('sec')} />
+              )}
+            </View>
+          );
+        })}
       </View>
 
       <PlayerLayer y={y} onAdd={setPick} />
@@ -540,7 +739,7 @@ function Root() {
       <Animated.View style={{ position: 'absolute', left: 40, right: 40, bottom: ins.bottom + 6, transform: [{ translateY: tabY }] }}>
         <Glass radius={34} style={{ height: TAB_H - 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around' }}>
           {icons.map(([k, on, off]) => (
-            <Pressable key={k} onPress={() => { setTab(k); setView(null); }} hitSlop={10} style={{ width: 80, alignItems: 'center' }}>
+            <Pressable key={k} onPress={() => { if (k === tab) setStacks((s) => ({ ...s, [k]: [] })); else setTab(k); }} hitSlop={10} style={{ width: 80, alignItems: 'center' }}>
               <Ionicons name={tab === k ? on : off} size={27} color={tab === k ? C.red : '#fff'} />
             </Pressable>
           ))}

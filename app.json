@@ -7,7 +7,6 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "ios": {
-      "bundleIdentifier": "com.zaza316.music316",
       "supportsTablet": true,
       "infoPlist": {
         "UIBackgroundModes": [
@@ -22,31 +21,14 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false,
-      "permissions": [
-        "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS",
-        "android.permission.FOREGROUND_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
-      ]
+      "predictiveBackGestureEnabled": false
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
       "expo-audio",
-      [
-        "expo-media-control",
-        {
-          "enableBackgroundAudio": true,
-          "audioSessionCategory": "playback"
-        }
-      ]
-    ],
-    "extra": {
-      "eas": {
-        "projectId": "dbae4b7c-6246-4342-ab7d-64db1596c465"
-      }
-    }
+      "expo-status-bar"
+    ]
   }
 }

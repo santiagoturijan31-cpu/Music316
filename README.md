@@ -26,6 +26,12 @@
 - **Búsqueda**: tocar una canción buscada sigue con la lista completa y limpia la búsqueda; abrir el reproductor también la quita.
 - La barra mini desaparece tras 2 min en pausa con el reproductor cerrado (`MINI_HIDE_MS` en `src/Player.tsx`).
 
+## Diseño y navegación
+- **Inicio**: mantén presionada una playlist principal y arrástrala a otro lugar (si llegas al borde, la pantalla se desplaza sola). Un toque corto la abre.
+- **Pestañas**: cada una recuerda su pantalla (playlist, artista, álbum). Tocar la pestaña en la que ya estás regresa a su inicio.
+- **Biblioteca**: el buscador encuentra artistas y álbumes. El perfil del artista muestra sus álbumes debajo.
+- **Reproductor**: fondo en degradado continuo con el color de la portada, controles sin círculos y letras a pantalla casi completa con desvanecido en los bordes.
+
 ## Pantalla de bloqueo (módulo nativo)
 - Usa `expo-media-control` (fijado en 2.1.0) para que siguiente / anterior / pausa / barra de progreso de la pantalla de bloqueo, el Centro de control y los audífonos controlen la app. Lo configura el plugin de `app.json`; solo funciona en el build nativo (workflow de GitHub), no en Expo Go.
 - En Expo Go el módulo no existe y la app usa automáticamente el método anterior (sin botones de siguiente/anterior funcionales).

@@ -193,6 +193,17 @@ export function albumIndex(d: Data) {
   return m;
 }
 
+/** Buscador de álbumes: por nombre del álbum o del artista. */
+export function searchAlbums(d: Data, q: string, n = 30) {
+  const w = norm(q);
+  if (!w) return [];
+  const rank = (a: Album) => (norm(a.name).startsWith(w) ? 0 : norm(a.name).includes(w) ? 1 : 2);
+  return [...albumIndex(d).values()]
+    .filter((a) => norm(a.name).includes(w) || norm(a.artist).includes(w))
+    .sort((a, b) => rank(a) - rank(b) || b.songs.length - a.songs.length || a.name.localeCompare(b.name))
+    .slice(0, n);
+}
+
 /** Título "limpio" para comparar: sin paréntesis/corchetes, sin "feat…", sin símbolos. */
 export function cleanTitle(t: string) {
   return norm(t.replace(/[(\[][^)\]]*[)\]]/g, ' ').replace(/\s(feat|ft)\.?\s.*$/i, ' '));
