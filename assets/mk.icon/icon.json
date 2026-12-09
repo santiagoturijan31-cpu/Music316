@@ -1,0 +1,13 @@
+{
+  "backgroundColor": "#000000",
+  "gradient": {
+    "from": "#000000",
+    "to": "#0A0B0B",
+    "direction": "vertical"
+  },
+  "foreground": {
+    "source": "image.svg",
+    "tint": "#FFFFFF",
+    "scale": 1
+  }
+}

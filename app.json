@@ -4,7 +4,7 @@
     "slug": "music316",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/mk.icon",
     "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true,
