@@ -1,6 +1,6 @@
 import { data, player, songUri, coverUri, Song } from './store';
 import { mcMetadata, mcState, mcStop, mediaControlOn, startMediaControl, whenMediaControlReady } from './mediacontrol';
-import { audioDeck, setEqualizer, startAudioGraph } from './audioRuntime';
+import { audioDeck, setEqualizer } from './audioRuntime';
 
 /**
  * Motor de audio con DOS reproductores (A/B) para mezcla tipo DJ (crossfade).
@@ -34,7 +34,6 @@ export function initEngine() {
       deckA.setOnEnd(() => { if (active === deckA && !fading) advance(true); });
       deckB.setOnEnd(() => { if (active === deckB && !fading) advance(true); });
       setInterval(tick, 100);
-      await startAudioGraph().catch(() => {});
       // Controles de la pantalla de bloqueo / Centro de control / audífonos (siguiente, anterior, pausa, progreso).
       // No se espera: se activa en segundo plano para no retrasar la primera canción.
       startMediaControl({
@@ -172,8 +171,7 @@ async function playNow(s: Song) {
   player.set({ playing: true, pos: 0, dur: 0, loaded: true });
   try { active.pause(); } catch {}
   active.volume = 1;
-  await active.replace({ uri: songUri(s) });
-  if (tok !== token || !wantPlay) return;
+  void active.replace({ uri: songUri(s) });
   active.play();
   // Si cambias de canción muchas veces seguidas, a veces el play llega antes de que el archivo cargue y se queda en pausa.
   // Se vuelve a pedir play unas veces, solo si sigue siendo esta canción y el usuario no pausó.

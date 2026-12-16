@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Audio, AudioContext, AudioManager, AudioTagHandle, BiquadFilterNode, useAudioTagContext } from 'react-native-audio-api';
 import { data, player } from './store';
 
@@ -77,6 +77,7 @@ export function AudioRuntime() {
 
 function DeckAudio({ id, handleRef, onLoad }: { id: DeckId; handleRef: React.RefObject<AudioTagHandle | null>; onLoad: () => void }) {
   const sourceUri = decks[id].source;
+  const source = useMemo(() => ({ uri: sourceUri }), [sourceUri]);
   const loaded = () => {
     if (decks[id].source !== sourceUri) return;
     const d = decks[id];
@@ -89,7 +90,7 @@ function DeckAudio({ id, handleRef, onLoad }: { id: DeckId; handleRef: React.Ref
     if (d.playing) d.handle?.play();
     publish();
   };
-  return <Audio ref={handleRef} context={context} source={{ uri: sourceUri }} volume={decks[id].volume} preload="auto"
+  return <Audio ref={handleRef} context={context} source={source} volume={decks[id].volume} preload="auto"
     onLoad={loaded}
     onPositionChange={(time) => { decks[id].pos = time; publish(); }}
     onEnded={() => { decks[id].playing = false; publish(); decks[id].onEnd?.(); }}
