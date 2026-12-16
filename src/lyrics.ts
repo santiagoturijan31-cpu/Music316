@@ -9,7 +9,7 @@ import { Song } from './store';
 export type Line = { t: number; text: string };
 export type Lyrics = { synced: Line[] | null; plain: string | null };
 
-const DIR = FS.documentDirectory + 'lyrics/';
+const DIR = FS.documentDirectory + 'lyrics2/'; // carpeta nueva: se vuelven a buscar las letras eligiendo la versión que mejor coincide con la duración
 const BASE = 'https://lrclib.net/api/search';
 const HEADERS = { 'Lrclib-Client': 'Music316 (https://github.com/santiagoturijan31-cpu/Music316)' };
 const NONE_RETRY_MS = 3 * 24 * 3600 * 1000;
@@ -42,6 +42,11 @@ async function fetchLyrics(song: Song, dur: number): Promise<Lyrics | null> {
   if (!list.length) list = await search('q=' + encodeURIComponent((artist + ' ' + title).trim()));
   list = list.filter((x) => x && (x.syncedLyrics || x.plainLyrics) && !x.instrumental);
   if (!list.length) return null;
+  // con la duración conocida, solo se consideran versiones parecidas (si no hay ninguna parecida, se usan todas)
+  if (dur > 0) {
+    const close = list.filter((x) => x.duration && Math.abs(x.duration - dur) <= 8);
+    if (close.length) list = close;
+  }
   const score = (x: any) => (x.syncedLyrics ? 0 : 1000) + (dur > 0 && x.duration ? Math.abs(x.duration - dur) : 0);
   const best = [...list].sort((a, b) => score(a) - score(b))[0];
   const synced = best.syncedLyrics ? parseLrc(best.syncedLyrics) : null;
@@ -81,11 +86,19 @@ export function useLyrics(song: Song | undefined, dur: number): LyricsState {
   useEffect(() => {
     if (!song) return;
     let dead = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     setSt({ id: song.id, status: 'loading', lyrics: null });
-    loadLyrics(song, durRef.current)
-      .then((l) => { if (!dead) setSt({ id: song.id, status: l ? 'ok' : 'none', lyrics: l }); })
-      .catch(() => { if (!dead) setSt({ id: song.id, status: 'none', lyrics: null }); });
-    return () => { dead = true; };
+    const t0 = Date.now();
+    // se espera (máx. 2 s) a conocer la duración real para elegir la letra que de verdad corresponde a este archivo
+    const go = () => {
+      if (dead) return;
+      if (durRef.current <= 0 && Date.now() - t0 < 2000) { timer = setTimeout(go, 150); return; }
+      loadLyrics(song, durRef.current)
+        .then((l) => { if (!dead) setSt({ id: song.id, status: l ? 'ok' : 'none', lyrics: l }); })
+        .catch(() => { if (!dead) setSt({ id: song.id, status: 'none', lyrics: null }); });
+    };
+    go();
+    return () => { dead = true; if (timer) clearTimeout(timer); };
   }, [song?.id]);
   return st;
 }

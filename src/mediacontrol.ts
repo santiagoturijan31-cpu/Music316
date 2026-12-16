@@ -2,11 +2,9 @@
  * Controles del sistema (pantalla de bloqueo, Centro de control, audífonos) con `expo-media-control`.
  *
  * Es lo que permite que los botones siguiente / anterior / pausa / barra de progreso de la pantalla de bloqueo
- * le hablen a la app (expo-audio dibuja los botones pero no avisa cuando los tocas).
+ * le hablen al motor de reproducción.
  *
- * - Necesita el build nativo (tu workflow de GitHub). En Expo Go el módulo no existe: se detecta solo y la app
- *   sigue con el método anterior (`setActiveForLockScreen` de expo-audio).
- * - IMPORTANTE: nunca usar los dos a la vez (lo pide el autor del módulo). `mediaControlOn()` decide cuál.
+ * - Necesita el build nativo. En Expo Go el módulo no existe y no se pueden manejar controles remotos.
  */
 let MC: any = null;
 let CMD: any = null;

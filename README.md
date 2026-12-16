@@ -1,9 +1,9 @@
-# Music316 (Expo Go, iOS)
+# Music316 (build nativo, iOS y Android)
 
 1. En tu Mac instala Node.js (nodejs.org, versión LTS).
-2. En Terminal: `cd` a esta carpeta y corre `bash setup.sh` (crea el proyecto Expo e instala todo con las versiones correctas).
-3. `npx expo start` y escanea el QR con la cámara del iPhone (mismo Wi-Fi). Se abre en Expo Go.
-   - Si no conecta: `npx expo start --tunnel`.
+2. En Terminal, dentro de esta carpeta, corre `bash setup.sh` para instalar las dependencias.
+3. Genera e instala el build nativo con `npx expo run:ios` o `npx expo run:android`; para desarrollo, luego usa `npx expo start --dev-client`.
+   - Si Metro no conecta: `npx expo start --dev-client --tunnel`.
 4. En la app: Biblioteca -> "+" para importar tus mp3 (se copian dentro de la app y se guardan).
 
 ## Qué trae
@@ -16,7 +16,7 @@
 - **Mi lista**: solo tiene lo que tú agregas; suena después de la canción actual y luego se sigue con la playlist. Se reordena arrastrando el icono de tres rayas (≡), se quita con la X, y tocar una canción la reproduce.
 - **Artistas**: cuentan los que más escuchas. Una canción con invitado solo aparece en el invitado si la has escuchado 5 veces o más (ajustable en `GUEST_MIN_PLAYS`, `src/store.ts`).
 - **Mixer**: crossfade (0-12 s) con curva de potencia constante y botón "mezclar ahora".
-- Reproductor: barra mini + panel; Liquid Glass en iOS 26+; segundo plano y pantalla de bloqueo.
+- Reproductor: barra mini + panel; Liquid Glass en iOS 26+; ecualizador de cinco bandas en tiempo real, segundo plano y controles de pantalla bloqueada.
 
 ## Novedades
 - **Artistas más escuchados**: salen por lo que escuchas, por canciones que pones en playlists de Biblioteca y por artistas que buscas y abres (pesos en `src/store.ts`). Nada aleatorio. Biblioteca tiene buscador de artistas.
@@ -32,13 +32,12 @@
 - **Biblioteca**: el buscador encuentra artistas y álbumes. El perfil del artista muestra sus álbumes debajo.
 - **Reproductor**: fondo en degradado continuo con el color de la portada, controles sin círculos y letras a pantalla casi completa con desvanecido en los bordes.
 
-## Pantalla de bloqueo (módulo nativo)
-- Usa `expo-media-control` (fijado en 2.1.0) para que siguiente / anterior / pausa / barra de progreso de la pantalla de bloqueo, el Centro de control y los audífonos controlen la app. Lo configura el plugin de `app.json`; solo funciona en el build nativo (workflow de GitHub), no en Expo Go.
-- En Expo Go el módulo no existe y la app usa automáticamente el método anterior (sin botones de siguiente/anterior funcionales).
-- Nunca se usa `setActiveForLockScreen` de expo-audio a la vez que este módulo.
+## Pantalla de bloqueo
+- `expo-media-control` conecta siguiente / anterior / pausa / progreso de la pantalla bloqueada, el Centro de control y los audífonos.
+- Requiere instalar el build nativo; Expo Go no incluye estos módulos.
 
-## Límites de Expo Go
-- La app solo corre mientras `npx expo start` esté activo en tu Mac (no es una app instalada y independiente).
-- No hay ecualizador real (expo-audio no lo expone). El mixer es crossfade.
+## Audio nativo
+- El ecualizador usa filtros de audio reales; la reproducción y el crossfade pasan por React Native Audio API.
+- Este motor requiere un build nativo. Expo Go no incluye el módulo y no puede aplicar el EQ ni manejar las teclas de pantalla bloqueada de esta app.
+- El mixer conserva el crossfade entre canciones.
 - Lectura de etiquetas: ID3 de mp3 (título, artista, portada). Otros formatos usan el nombre del archivo ("Artista - Título").
-- Si tu Expo Go de la App Store solo acepta un SDK anterior, `create-expo-app` te pregunta cuál usar: elige el compatible con tu Expo Go.

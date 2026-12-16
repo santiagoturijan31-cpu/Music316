@@ -27,6 +27,10 @@ export type Data = {
   shuffle: boolean;
   repeat: Repeat;
   crossfade: number; // segundos, 0 = apagado
+  viz: 'off' | 'waves' | 'bars'; // ecualizador visual del reproductor
+  eq: number[]; // ganancia en dB de las 5 bandas del menú del ecualizador (-12..12)
+  eqPreset: string;
+  lyricOffset: Record<string, number>; // ajuste de sincronía de la letra por canción (segundos)
 };
 
 export const DIRS = {
@@ -59,7 +63,7 @@ export function createStore<T>(initial: T) {
 
 const empty: Data = {
   songs: [], lists: [], queue: [], ctx: [], cIndex: -1, cur: null, plays: {}, artistPhotos: {}, artistHits: {}, artistTried: {},
-  shuffle: false, repeat: 'off', crossfade: 0,
+  shuffle: false, repeat: 'off', crossfade: 0, viz: 'off', eq: [0, 0, 0, 0, 0], eqPreset: 'Plano', lyricOffset: {},
 };
 export const data = createStore<Data>(empty);
 export const useData = data.use;

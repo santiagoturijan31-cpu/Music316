@@ -1,6 +1,6 @@
-import { createAudioPlayer, setAudioModeAsync, AudioPlayer } from 'expo-audio';
 import { data, player, songUri, coverUri, Song } from './store';
 import { mcMetadata, mcState, mcStop, mediaControlOn, startMediaControl, whenMediaControlReady } from './mediacontrol';
+import { audioDeck, setEqualizer, startAudioGraph } from './audioRuntime';
 
 /**
  * Motor de audio con DOS reproductores (A/B) para mezcla tipo DJ (crossfade).
@@ -9,8 +9,10 @@ import { mcMetadata, mcState, mcStop, mediaControlOn, startMediaControl, whenMed
  *  - ctx   = la playlist / artista que se está reproduciendo (contexto)
  *  - queue = "Mi lista": SOLO lo que el usuario agrega deslizando. Suena ANTES de seguir con el contexto.
  */
-let active: AudioPlayer;
-let idle: AudioPlayer;
+const deckA = audioDeck('a');
+const deckB = audioDeck('b');
+let active = deckA;
+let idle = deckB;
 let initP: Promise<void> | null = null;
 let fading = false;
 let fadeTimer: ReturnType<typeof setInterval> | null = null;
@@ -29,20 +31,10 @@ const pushHist = (id: string) => { history.push(id); if (history.length > 60) hi
 export function initEngine() {
   if (!initP) {
     initP = (async () => {
-      // los reproductores se crean al instante (antes de cualquier await)
-      active = createAudioPlayer(null);
-      idle = createAudioPlayer(null);
-      for (const p of [active, idle]) {
-        p.addListener('playbackStatusUpdate', (s: any) => {
-          if (s?.didJustFinish && p === active && !fading) advance(true);
-        });
-      }
-      setInterval(tick, 250);
-      await setAudioModeAsync({
-        playsInSilentMode: true,
-        shouldPlayInBackground: true,
-        interruptionMode: 'doNotMix',
-      }).catch(() => {});
+      deckA.setOnEnd(() => { if (active === deckA && !fading) advance(true); });
+      deckB.setOnEnd(() => { if (active === deckB && !fading) advance(true); });
+      setInterval(tick, 100);
+      await startAudioGraph().catch(() => {});
       // Controles de la pantalla de bloqueo / Centro de control / audífonos (siguiente, anterior, pausa, progreso).
       // No se espera: se activa en segundo plano para no retrasar la primera canción.
       startMediaControl({
@@ -99,15 +91,9 @@ function syncMc(s: Song | undefined, pos: number, dur: number, playing: boolean)
   }
 }
 
-async function setLock(p: AudioPlayer, s: Song) {
+async function refreshMediaControl() {
   await whenMediaControlReady();
-  if (mediaControlOn()) { mcMetaKey = ''; mcStateKey = ''; return; } // con el módulo nuevo, lo manda `tick` (no se usa expo-audio a la vez)
-  try {
-    p.setActiveForLockScreen(true, { title: s.title, artist: s.artists.join(', '), artworkUrl: coverUri(s) }, {
-      showNextTrack: true,
-      showPreviousTrack: true,
-    });
-  } catch {}
+  if (mediaControlOn()) { mcMetaKey = ''; mcStateKey = ''; }
 }
 
 function tick() {
@@ -185,8 +171,9 @@ async function playNow(s: Song) {
   loadingUntil = Date.now() + 3000;
   player.set({ playing: true, pos: 0, dur: 0, loaded: true });
   try { active.pause(); } catch {}
-  active.replace({ uri: songUri(s) });
   active.volume = 1;
+  await active.replace({ uri: songUri(s) });
+  if (tok !== token || !wantPlay) return;
   active.play();
   // Si cambias de canción muchas veces seguidas, a veces el play llega antes de que el archivo cargue y se queda en pausa.
   // Se vuelve a pedir play unas veces, solo si sigue siendo esta canción y el usuario no pausó.
@@ -196,7 +183,7 @@ async function playNow(s: Song) {
       try { if (!active.playing) active.play(); } catch {}
     }, ms);
   }
-  setTimeout(() => { if (tok === token) setLock(active, s); }, 250); // pantalla de bloqueo, sin frenar el arranque
+  setTimeout(() => { if (tok === token) refreshMediaControl(); }, 250); // pantalla de bloqueo, sin frenar el arranque
   countPlay(s.id);
 }
 
@@ -306,8 +293,9 @@ async function startCrossfade(secs: number) {
   const cur = data.get().cur;
   if (cur) pushHist(cur);
   await initEngine();
-  idle.replace({ uri: songUri(s) });
   idle.volume = 0;
+  await idle.replace({ uri: songUri(s) });
+  if (!fading) return;
   idle.play();
   const t0 = Date.now();
   const outgoing = active;
@@ -320,13 +308,12 @@ async function startCrossfade(secs: number) {
       if (fadeTimer) clearInterval(fadeTimer);
       fadeTimer = null;
       outgoing.pause();
-      if (!mediaControlOn()) { try { outgoing.clearLockScreenControls(); } catch {} }
       active = incoming;
       idle = outgoing;
       fading = false;
       loadedId = s.id;
       commit(n);
-      setLock(active, s);
+      refreshMediaControl();
       countPlay(s.id);
     }
   }, 60);
@@ -344,6 +331,19 @@ export function setCrossfade(sec: number) {
 }
 
 export function setShuffle(v: boolean) { data.set({ shuffle: v }); }
+export function setEq(eq: number[], eqPreset: string) { data.set({ eq, eqPreset }); setEqualizer(eq); }
+export function nudgeLyrics(id: string, delta: number) {
+  data.set((d) => {
+    const v = Math.round(Math.max(-5, Math.min(5, (d.lyricOffset[id] || 0) + delta)) * 100) / 100;
+    const o = { ...d.lyricOffset };
+    if (v === 0) delete o[id]; else o[id] = v;
+    return { lyricOffset: o };
+  });
+}
+/** Ecualizador visual: apagado → olas → líneas → apagado. */
+export function cycleViz() {
+  data.set((d) => ({ viz: d.viz === 'off' ? 'waves' : d.viz === 'waves' ? 'bars' : 'off' }));
+}
 export function cycleRepeat() {
   data.set((d) => ({ repeat: d.repeat === 'off' ? 'all' : d.repeat === 'all' ? 'one' : 'off' }));
 }

@@ -5,6 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { C, Cover, Glass, IconBtn, Sheet, T } from './ui';
 import { Song, coverUri, songsOf, ui, useData, usePlayer, useUI } from './store';
 import { useLyrics } from './lyrics';
+import { Visualizer } from './Visualizer';
 import * as E from './engine';
 
 export const H = Dimensions.get('window').height;
@@ -73,29 +74,66 @@ const LyricLine = React.memo(function LyricLine({ text, t, dist, scrollY, box, v
 });
 
 /** Letras sincronizadas: la línea que suena se centra y se resalta; las demás se apagan y se desvanecen en los bordes. Tocar una línea salta a ese momento. */
-function Synced({ lines, pos, height }: { lines: { t: number; text: string }[]; pos: number; height: number }) {
+function Synced({ lines, pos, height, playing, offset }: { lines: { t: number; text: string }[]; pos: number; height: number; playing: boolean; offset: number }) {
   const ref = useRef<any>(null);
   const lay = useRef<Box[]>([]);
   const measured = useRef(0);
   const [laid, setLaid] = useState(false);
   const scrollY = useRef(new Animated.Value(0)).current;
   const touched = useRef(0); // última vez que el usuario movió la lista a mano
+  const resume = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  let idx = -1;
-  const t = pos + 0.3;
-  let lo = 0, hi = lines.length - 1;
-  while (lo <= hi) {
-    const m = (lo + hi) >> 1;
-    if (lines[m].t <= t) { idx = m; lo = m + 1; } else hi = m - 1;
-  }
+  // Reloj propio: la posición llega 4 veces por segundo, así que entre una y otra se calcula con el reloj del teléfono.
+  // Así la línea cambia en el instante justo y no hasta 250 ms tarde.
+  const base = useRef({ pos, at: Date.now() });
+  const playRef = useRef(playing);
+  playRef.current = playing;
+  const offRef = useRef(offset);
+  offRef.current = offset;
+  const find = () => {
+    const b = base.current;
+    const est = b.pos + (playRef.current ? (Date.now() - b.at) / 1000 : 0);
+    const tt = est + offRef.current;
+    let r = -1, l = 0, h = lines.length - 1;
+    while (l <= h) {
+      const m = (l + h) >> 1;
+      if (lines[m].t <= tt) { r = m; l = m + 1; } else h = m - 1;
+    }
+    return r;
+  };
+  const [idx, setIdx] = useState(() => find());
+  useEffect(() => { base.current = { pos, at: Date.now() }; setIdx(find()); }, [pos, offset, playing]);
   useEffect(() => {
-    if (idx < 0 || !laid || Date.now() - touched.current < 3500) return;
-    const b = lay.current[idx];
+    if (!playing) return;
+    const id = setInterval(() => setIdx((c) => { const n = find(); return n === c ? c : n; }), 60);
+    return () => clearInterval(id);
+  }, [playing, lines]);
+  // antes de que empiece la primera línea, esa primera línea ya queda en el centro
+  const focus = Math.max(0, idx);
+  const focusRef = useRef(focus);
+  focusRef.current = focus;
+
+  /** Pone la línea indicada EXACTAMENTE en el centro del área de letras (siempre, sin importar su largo). */
+  const center = (i: number, animated = true) => {
+    const b = lay.current[i];
     if (!b) return;
-    // una línea muy larga se alinea arriba para que se lea completa; las normales quedan un poco por encima del centro
-    const y = b.h > height * 0.6 ? b.y - 16 : b.y + b.h / 2 - height * 0.4;
-    ref.current?.scrollTo({ y: Math.max(0, y), animated: true });
-  }, [idx, laid, height]);
+    ref.current?.scrollTo({ y: Math.max(0, b.y + b.h / 2 - height / 2), animated });
+  };
+
+  useEffect(() => {
+    if (!laid) return;
+    if (Date.now() - touched.current < 3500) return;
+    center(focus, true);
+  }, [focus, laid, height]);
+
+  // si el usuario movió la letra con el dedo, 3.5 s después de soltar vuelve sola al centro
+  const rearm = () => {
+    touched.current = Date.now();
+    if (resume.current) clearTimeout(resume.current);
+    resume.current = setTimeout(() => center(focusRef.current, true), 3600);
+  };
+  useEffect(() => () => { if (resume.current) clearTimeout(resume.current); }, []);
+
   return (
     <AnimatedScroll
       ref={ref}
@@ -103,9 +141,11 @@ function Synced({ lines, pos, height }: { lines: { t: number; text: string }[]; 
       showsVerticalScrollIndicator={false}
       scrollEventThrottle={16}
       onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true })}
-      onScrollBeginDrag={() => { touched.current = Date.now(); }}
-      onMomentumScrollEnd={() => { touched.current = Date.now(); }}
-      contentContainerStyle={{ paddingHorizontal: 28, paddingTop: height * 0.3, paddingBottom: height * 0.7 }}
+      onScrollBeginDrag={rearm}
+      onScrollEndDrag={rearm}
+      onMomentumScrollEnd={rearm}
+      // relleno de media pantalla arriba y abajo: así hasta la primera y la última línea pueden quedar en el centro
+      contentContainerStyle={{ paddingHorizontal: 28, paddingTop: height / 2, paddingBottom: height / 2 }}
     >
       {lines.map((l, i) => (
         <LyricLine
@@ -127,7 +167,7 @@ function Synced({ lines, pos, height }: { lines: { t: number; text: string }[]; 
   );
 }
 
-function LyricsView({ song, pos, dur, height }: { song: Song; pos: number; dur: number; height: number }) {
+function LyricsView({ song, pos, dur, height, playing, offset }: { song: Song; pos: number; dur: number; height: number; playing: boolean; offset: number }) {
   const L = useLyrics(song, dur);
   const lines = L.id === song.id ? L.lyrics?.synced ?? null : null;
   const msg = (t: string) => (
@@ -144,7 +184,7 @@ function LyricsView({ song, pos, dur, height }: { song: Song; pos: number; dur: 
       </ScrollView>
     );
   }
-  return <Synced key={song.id} lines={lines} pos={pos} height={height} />;
+  return <Synced key={song.id} lines={lines} pos={pos} height={height} playing={playing} offset={offset} />;
 }
 
 const fmt = (s: number) => {
@@ -304,6 +344,66 @@ function MixerSheet({ visible, onClose }: { visible: boolean; onClose: () => voi
   );
 }
 
+const BANDS = ['60', '230', '910', '3.6k', '14k'];
+const PRESETS: Record<string, number[]> = {
+  Plano: [0, 0, 0, 0, 0],
+  'Bajos +': [8, 5, 0, -1, -2],
+  Voces: [-2, 0, 4, 5, 1],
+  'Agudos +': [-2, -1, 0, 5, 8],
+  Rock: [5, 3, -2, 3, 5],
+  Pop: [-1, 2, 5, 2, -1],
+};
+const EQ_H = 150;
+
+function BandSlider({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  const cb = useRef(onChange);
+  cb.current = onChange;
+  const pan = useMemo(() => {
+    const at = (y: number) => Math.round(Math.max(-12, Math.min(12, 12 - (y / EQ_H) * 24)));
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (e) => cb.current(at(e.nativeEvent.locationY)),
+      onPanResponderMove: (e) => cb.current(at(e.nativeEvent.locationY)),
+    });
+  }, []);
+  const y = ((12 - value) / 24) * EQ_H;
+  return (
+    <View {...pan.panHandlers} style={{ width: 44, height: EQ_H + 20, paddingVertical: 10, alignItems: 'center' }}>
+      <View pointerEvents="none" style={{ width: 5, height: EQ_H, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.18)' }}>
+        <View style={{ position: 'absolute', left: 0, right: 0, top: Math.min(y, EQ_H / 2), height: Math.abs(y - EQ_H / 2), backgroundColor: C.text, borderRadius: 3 }} />
+      </View>
+      <View pointerEvents="none" style={{ position: 'absolute', top: y + 10 - 8, width: 16, height: 16, borderRadius: 8, backgroundColor: C.text }} />
+    </View>
+  );
+}
+
+function EqSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+  const d = useData();
+  const chip = (label: string) => (
+    <Pressable key={label} onPress={() => E.setEq(PRESETS[label], label)} style={{ paddingHorizontal: 14, paddingVertical: 9, borderRadius: 20, backgroundColor: d.eqPreset === label ? C.red : 'rgba(255,255,255,0.1)' }}>
+      <T style={{ fontWeight: '600', fontSize: 14 }}>{label}</T>
+    </Pressable>
+  );
+  return (
+    <Sheet visible={visible} onClose={onClose}>
+      <T style={{ fontSize: 20, fontWeight: '700', marginBottom: 12 }}>Ecualizador</T>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>{Object.keys(PRESETS).map(chip)}</View>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 6 }}>
+        {BANDS.map((b, i) => (
+          <View key={b} style={{ alignItems: 'center' }}>
+            <T style={{ color: C.dim, fontSize: 12 }}>{d.eq[i] > 0 ? '+' : ''}{d.eq[i]} dB</T>
+            <BandSlider value={d.eq[i]} onChange={(v) => { if (v !== d.eq[i]) E.setEq(d.eq.map((x, k) => (k === i ? v : x)), 'Personal'); }} />
+            <T style={{ color: C.dim, fontSize: 12 }}>{b}</T>
+          </View>
+        ))}
+      </View>
+      <T style={{ color: C.dim, fontSize: 12, textAlign: 'center', marginTop: 10 }}>Cinco filtros de audio en tiempo real · −12 a +12 dB</T>
+    </Sheet>
+  );
+}
+
 export function PlayerLayer({ y, onAdd }: { y: Animated.Value; onAdd: (s: Song) => void }) {
   const ins = useSafeAreaInsets();
   const d = useData();
@@ -313,6 +413,11 @@ export function PlayerLayer({ y, onAdd }: { y: Animated.Value; onAdd: (s: Song) 
   const [q, setQ] = useState(false);
   const [mx, setMx] = useState(false);
   const [lyr, setLyr] = useState(false);
+  const lyrRef = useRef(false);
+  lyrRef.current = lyr;
+  const topRef = useRef(0);
+  topRef.current = ins.top;
+  const [eqOpen, setEqOpen] = useState(false);
   const [lh, setLh] = useState(0); // alto del área de letras (se mide solo)
   const [away, setAway] = useState(false); // pausa larga con el reproductor cerrado: se oculta la barra mini
   const { playerOpen } = useUI();
@@ -330,7 +435,12 @@ export function PlayerLayer({ y, onAdd }: { y: Animated.Value; onAdd: (s: Song) 
   };
 
   const makePan = (capture: boolean) => {
-    const should = (_: any, g: any) => Math.abs(g.dy) > 4 && Math.abs(g.dy) > Math.abs(g.dx) * 0.8;
+    const should = (_: any, g: any) => {
+      // con la letra abierta, arrastrar hacia abajo debe SUBIR la letra, no cerrar el reproductor:
+      // el panel solo se cierra arrastrando desde la barra de arriba (o con la flecha)
+      if (!capture && lyrRef.current && g.y0 > topRef.current + 90) return false;
+      return Math.abs(g.dy) > 4 && Math.abs(g.dy) > Math.abs(g.dx) * 0.8;
+    };
     return PanResponder.create({
       [capture ? 'onMoveShouldSetPanResponderCapture' : 'onMoveShouldSetPanResponder']: should,
       onPanResponderGrant: () => { y.stopAnimation(); },
@@ -379,13 +489,12 @@ export function PlayerLayer({ y, onAdd }: { y: Animated.Value; onAdd: (s: Song) 
 
       {/* panel completo */}
       <Animated.View
-        {...panelPan.panHandlers}
         pointerEvents="box-none"
         style={{ position: 'absolute', left: 0, right: 0, top: 0, height: H, transform: [{ translateY: y }] }}
       >
         <View style={{ flex: 1, backgroundColor: '#0a0a0d', paddingTop: ins.top + 6, paddingHorizontal: 28, paddingBottom: ins.bottom + 16 }}>
           <AmbientBG uri={coverUri(song)} />
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <View {...panelPan.panHandlers} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
             <IconBtn name="chevron-down" bg={NB} size={28} onPress={() => go(H)} />
             <View style={{ width: 40, height: 5, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.25)' }} />
             <IconBtn name="options" bg={NB} size={26} onPress={() => setMx(true)} />
@@ -400,15 +509,33 @@ export function PlayerLayer({ y, onAdd }: { y: Animated.Value; onAdd: (s: Song) 
                   <T n={1} style={{ fontSize: 18, fontWeight: '800' }}>{song.title}</T>
                   <T n={1} style={{ color: 'rgba(255,255,255,0.65)', fontSize: 15 }}>{song.artists.join(', ')}</T>
                 </View>
+                {/* ajuste fino de sincronía de esta canción: + adelanta la letra, − la atrasa */}
+                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <IconBtn name="remove" bg={NB} size={20} box={34} onPress={() => E.nudgeLyrics(song.id, -0.25)} />
+                  <T style={{ color: 'rgba(255,255,255,0.7)', fontSize: 12, minWidth: 40, textAlign: 'center' }}>
+                    {(d.lyricOffset[song.id] || 0) === 0 ? 'Sync' : ((d.lyricOffset[song.id] || 0) > 0 ? '+' : '') + (d.lyricOffset[song.id] || 0).toFixed(2) + 's'}
+                  </T>
+                  <IconBtn name="add" bg={NB} size={20} box={34} onPress={() => E.nudgeLyrics(song.id, 0.25)} />
+                </View>
               </View>
               <View style={{ flex: 1, marginTop: 6, marginHorizontal: -28 }} onLayout={(e) => setLh(e.nativeEvent.layout.height)}>
-                {lh > 0 && <LyricsView song={song} pos={p.pos} dur={p.dur} height={lh} />}
+                {lh > 0 && <LyricsView song={song} pos={p.pos} dur={p.dur} height={lh} playing={play} offset={d.lyricOffset[song.id] || 0} />}
               </View>
             </>
           ) : (
             <>
               <View style={{ alignItems: 'center', marginTop: 24, height: cs }}>
-                <Cover song={song} size={cs} radius={36} />
+                {d.viz === 'off' ? (
+                  <Cover song={song} size={cs} radius={36} />
+                ) : (
+                  <>
+                    {/* con ecualizador: la portada se achica un poco y debajo van las olas / líneas (el alto total no cambia) */}
+                    <Cover song={song} size={cs - 64} radius={30} />
+                    <Pressable onPress={() => setEqOpen(true)} hitSlop={10} style={{ width: cs - 40, marginTop: 16 }}>
+                      <Visualizer mode={d.viz} playing={play} seed={song.id} height={48} gains={d.eq} />
+                    </Pressable>
+                  </>
+                )}
               </View>
               <View style={{ marginTop: 28 }}>
                 <T n={1} style={{ fontSize: 24, fontWeight: '800' }}>{song.title}</T>
@@ -431,6 +558,7 @@ export function PlayerLayer({ y, onAdd }: { y: Animated.Value; onAdd: (s: Song) 
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 18 }}>
             <IconBtn name="swap-horizontal" bg={NB} size={26} onPress={() => E.mixNow()} active={d.crossfade > 0} />
             <IconBtn name="chatbubble-ellipses" bg={NB} size={26} active={lyr} onPress={() => setLyr(!lyr)} />
+            <IconBtn name="pulse" bg={NB} size={26} active={d.viz !== 'off'} onPress={() => { E.cycleViz(); setLyr(false); }} />
             <IconBtn name="add" bg={NB} size={28} onPress={() => onAdd(song)} />
             <IconBtn name="list" bg={NB} size={26} onPress={() => setQ(true)} />
           </View>
@@ -439,6 +567,7 @@ export function PlayerLayer({ y, onAdd }: { y: Animated.Value; onAdd: (s: Song) 
 
       <QueueSheet visible={q} onClose={() => setQ(false)} />
       <MixerSheet visible={mx} onClose={() => setMx(false)} />
+      <EqSheet visible={eqOpen} onClose={() => setEqOpen(false)} />
     </>
   );
 }

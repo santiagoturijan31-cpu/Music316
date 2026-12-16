@@ -9,6 +9,7 @@ import { importFiles, maintainLibrary, pickPhoto } from './src/library';
 import { ensureArtistPhoto } from './src/artists';
 import * as E from './src/engine';
 import { H, PlayerLayer, TAB_H } from './src/Player';
+import { AudioRuntime } from './src/audioRuntime';
 
 type View_ = { t: 'list'; id: string } | { t: 'artist'; name: string } | { t: 'album'; key: string } | { t: 'all' } | null;
 
@@ -464,7 +465,7 @@ function Home({ open, onNew }: { open: (v: View_) => void; onNew: () => void }) 
   const setDrag = (v: typeof drag) => { dragRef.current = v; setDragState(v); };
   const raw = useRef({ dx: 0, dy: 0, moveY: 0 });
   const prevT = useRef(-1);
-  const scroll = useRef<ScrollView>(null);
+  const scroll = useRef<any>(null);
   const sY = useRef(0); // scroll actual
   const sY0 = useRef(0); // scroll al agarrar
   const viewH = useRef(0);
@@ -716,6 +717,7 @@ function Root() {
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
       <StatusBar barStyle="light-content" />
+      <AudioRuntime />
       <View style={{ flex: 1 }}>
         {(['home', 'lib'] as const).map((k) => {
           const stack = stacks[k];
